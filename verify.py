@@ -8,7 +8,7 @@ arithmetic geometry is used.
 
 from collections import Counter
 from fractions import Fraction
-from itertools import permutations, product
+from itertools import combinations_with_replacement, permutations, product
 from math import comb, gcd
 
 checks = Counter()
@@ -39,6 +39,185 @@ def degrees():
             for r in range(1, 51):
                 require((gcd(d, r) % ell == 0) == (d % ell == r % ell == 0))
                 checks["common prime"] += 1
+
+
+def symmetric_powers():
+    # The series for c is (1-T)^(-c), including negative c.
+    def coefficient(c, j):
+        if c > 0:
+            return comb(c + j - 1, j)
+        return (-1)**j * comb(-c, j)
+
+    # Count even monomials and odd subsets with the cohomological sign.
+    for even, odd in product(range(9), repeat=2):
+        for j in range(25):
+            value = 0
+            for h in range(min(j, odd) + 1):
+                ways = comb(even + j - h - 1, j - h) if even else int(j == h)
+                value += (-1)**h * comb(odd, h) * ways
+            require(value == coefficient(even - odd, j), even, odd, j)
+            checks["graded symmetric powers"] += 1
+
+    for c in range(-64, 65):
+        if not c:
+            continue
+        for ell in (2, 3, 5, 7):
+            s = 1
+            while c % (ell * s) == 0:
+                s *= ell
+            require(coefficient(c, s) % ell == (c // s) % ell != 0, c, ell)
+            require(all(coefficient(c, j) % ell == 0 for j in range(1, s)))
+            checks["prime powers in Euler characteristics"] += 1
+
+
+def valuation(t, ell):
+    require(t != 0)
+    a = 0
+    while t % ell == 0:
+        t //= ell
+        a += 1
+    return a
+
+
+def hypersurfaces():
+    primes = [i for i in range(2, 65) if all(i % j for j in range(2, i))]
+    for d in range(1, 65):
+        euler_gcd, index, lcm = 0, 0, 1
+        for n in range(1, 65):
+            euler_gcd = gcd(euler_gcd, 1 - (-1)**n * comb(d - 1, n))
+            if d % n == 0:
+                index = gcd(index, d // n)
+            lcm = lcm * n // gcd(lcm, n)
+            require(euler_gcd == index == d // gcd(lcm, d), d, n)
+            checks["hypersurface exponents"] += 1
+            for e in range(2, index + 1):
+                if index % e:
+                    continue
+                for ell in primes:
+                    if e % ell:
+                        continue
+                    h = 1
+                    while h * ell <= n:
+                        h *= ell
+                    b = ell**valuation(e, ell)
+                    require(d % (e * h) == 0, d, n, e, ell)
+                    for f in range(1, 65):
+                        degree = b * h // gcd(b * h, f)
+                        require((degree <= n) == (f % b == 0), d, n, e, ell, f)
+                        if f == b:
+                            require(degree == h)
+                        checks["finite residue degrees"] += 1
+
+
+def systems():
+    # Expand P using all multidegrees. Compare with its first nonzero
+    # term modulo ell and the content below that term over the integers.
+    for r in range(1, 6):
+        for ds in combinations_with_replacement(range(1, 9), r):
+            coefficients = [1]
+            shifts = {0: 1}
+            for d in ds:
+                new = [0] * (len(coefficients) + d)
+                for j, value in enumerate(coefficients):
+                    for h in range(1, d + 1):
+                        new[j + h] += value * (-1)**(h + 1) * comb(d, h)
+                coefficients = new
+                # Independently count the shifts of Koszul terms.
+                for j, value in list(shifts.items()):
+                    shifts[j + d] = shifts.get(j + d, 0) - value
+            for ell in (2, 3, 5, 7):
+                powers = [ell**valuation(d, ell) for d in ds]
+                D = sum(powers)
+                require(next(j for j, c in enumerate(coefficients) if c % ell) == D)
+                if D > r:
+                    counts = Counter(q for q in powers if q > 1)
+                    s = min(valuation(m, ell) for m in counts.values())
+                    content = 0
+                    for c in coefficients[:D]:
+                        content = gcd(content, c)
+                    require(valuation(content, ell) == s + 1, ds, ell, content)
+                    top = max(q for q, m in counts.items() if valuation(m, ell) == s)
+                    width = top if ell == 2 and s else top - top // ell
+                    first = next(j for j, c in enumerate(coefficients) if c % ell**(s + 2))
+                    require(first == D - width, ds, ell, first, D, width)
+                checks["system thresholds and exponents"] += 1
+            for n in range(r, sum(ds) + 2):
+                for h in range(n + 1):
+                    # chi(O(-1-h-j)) = (-1)^n binom(h+j,n).
+                    direct = (-1)**n * sum(v * comb(h + j, n) for j, v in shifts.items())
+                    triangular = sum(
+                        (-1)**(n - j) * c * comb(h, n - j)
+                        for j, c in enumerate(coefficients[:n + 1])
+                    )
+                    require(direct == triangular, ds, n, h)
+                    checks["Koszul differences"] += 1
+
+    # One orbit of i -> i+f is confined to a single class modulo the
+    # gcd. Test explicitly whether it contains the full class i mod u.
+    for u, ell in product(range(1, 13), (2, 3, 5, 7)):
+        q = ell
+        while q <= 32:
+            size = u * q
+            for f in range(1, 65):
+                orbit, i = set(), 0
+                while i not in orbit:
+                    orbit.add(i)
+                    i = (i + f) % size
+                # All other orbits are translates. A proper such
+                # intersection permits the complement of one orbit.
+                full = set(range(0, size, u)) <= orbit
+                require(full == (valuation(f, ell) <= valuation(u, ell)), u, q, f)
+                if not full:
+                    require({j % u for j in range(size) if j not in orbit} == set(range(u)))
+                checks["norm coordinate orbits"] += 1
+            q *= ell
+
+
+def cubic_planes():
+    # Work in F_q[X]/(P) with P monic of degree 9. The Frobenius tests
+    # exclude factors of degrees 1 and 3, and force the quotient to be a field.
+    def sub(a, b):
+        return tuple((x - y) % q for x, y in zip(a, b))
+
+    def mul(a, b):
+        c = [0] * 17
+        for i, x in enumerate(a):
+            for j, y in enumerate(b):
+                c[i + j] += x * y
+        for i in range(16, 8, -1):
+            for j, v in enumerate(P):
+                c[i - 9 + j] -= c[i] % q * v
+        return tuple(x % q for x in c[:9])
+
+    def power(a, n):
+        b = one
+        while n:
+            if n % 2:
+                b = mul(a, b)
+            a = mul(a, a)
+            n //= 2
+        return b
+
+    one = (1,) + (0,) * 8
+    alpha = (0, 1) + (0,) * 7
+    for q, coeff in ((2, (1, 1, 0, 0)), (3, (1, 0, 1, 2)),
+                     (5, (1, 0, 1, 3)), (7, (1, 0, 1, 0))):
+        P = coeff + (0,) * 5
+        a = [alpha]
+        for _ in range(9):
+            a.append(power(a[-1], q))
+        require(a[9] == alpha and power(sub(a[3], a[0]), q**9 - 1) == one)
+        # Moore determinant for 1, alpha, alpha^q over the cubic subfield.
+        require(mul(sub(a[3], a[0]), sub(a[7], a[1])) !=
+                mul(sub(a[6], a[0]), sub(a[4], a[1])))
+        # On plane i the remaining coordinates get the two lists of
+        # conjugate slopes. On the common line these lists must agree.
+        planes = [{(i + j + 1) % 3: {a[i + j + 3 * h] for h in range(3)}
+                   for j in (0, 1)} for i in range(3)]
+        for i in range(3):
+            j, k = (i + 1) % 3, (i + 2) % 3
+            require(planes[i][k] == planes[j][k] and len(planes[i][k]) == 3)
+            checks["conjugate cubic planes"] += 1
 
 
 class Quadratic:
@@ -448,6 +627,10 @@ def main():
     checks.clear()
     for test in (
         degrees,
+        symmetric_powers,
+        hypersurfaces,
+        systems,
+        cubic_planes,
         fields,
         local_symbols,
         cyclic_cohomology,
